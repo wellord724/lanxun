@@ -15,6 +15,10 @@
 
 </div>
 
+<p align="center">
+  <img src="docs/screenshots/chat.png" alt="邻讯聊天界面，显示联系人、消息、Markdown 附件和图片预览（示例对话）" width="900">
+</p>
+
 ## 下载
 
 | 系统 | 架构 | 安装包 |
