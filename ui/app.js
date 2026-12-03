@@ -35,7 +35,8 @@ const tauri = window.__TAURI__;
 const invoke = (command, args) => tauri.core.invoke(command, args);
 const state = {
   snapshot: null, polling: false, view: null, onlineOnly: false, drafts: new Map(),
-  previews: new Map(), previewSeq: null, menuSelection: "", menuMessage: ""
+  previews: new Map(), previewSeq: null, menuSelection: "", menuMessage: "",
+  portraits: new Map(), avatarBusy: false, accent: null, chatBackground: null
 };
 const platforms = { linux: "Linux", macos: "macOS", windows: "Windows", other: "其他系统" };
 const imagePattern = /\.(png|jpe?g|gif|webp)$/i;
@@ -81,6 +82,9 @@ function id() {
 }
 
 function initial(name) { return Array.from(name)[0]?.toUpperCase() ?? "·"; }
+function deviceId(device) { return device.deviceName ?? device.name; }
+function contactTitle(device) { return device.remark || deviceId(device); }
+function badgeText(count) { return count > 99 ? "99+" : String(count); }
 function contactById(peer) { return state.snapshot?.contacts.find(contact => contact.id === peer); }
 function currentContact() { return contactById(state.view?.peer); }
 function activeDraft() { return state.view && state.drafts.get(state.view.peer); }
@@ -111,15 +115,44 @@ async function clipboard(text, feedback) {
 
 function avatar(element, device) {
   const tone = parseInt(device.id.slice(0, 2), 16) % 4;
-  element.className = `avatar tone-${tone}`;
-  element.textContent = initial(device.name);
+  const key = device.avatarId ? `${device.id}/${device.avatarId}` : "";
+  element.classList.remove("tone-0", "tone-1", "tone-2", "tone-3");
+  element.classList.add("avatar", `tone-${tone}`);
+  element.replaceChildren(initial(contactTitle(device)));
+  element.dataset.portrait = key;
   if (device.address) element.append(node("i", "status-dot"));
+  if (!key) return;
+
+  if (!state.portraits.has(key)) {
+    const load = invoke("avatar_image", { peer: device.id, version: device.avatarId }).catch(() => null);
+    state.portraits.set(key, load);
+    void load.then(data => {
+      if (!data) {
+        setTimeout(() => {
+          if (state.portraits.get(key) === load) state.portraits.delete(key);
+        }, 2500);
+      } else if (state.portraits.size > 128) {
+        state.portraits.delete(state.portraits.keys().next().value);
+      }
+    });
+  }
+  void state.portraits.get(key).then(data => {
+    if (!data || !element.isConnected || element.dataset.portrait !== key || element.querySelector("img")) return;
+    const image = node("img", "avatar-image");
+    image.alt = "";
+    image.src = data;
+    element.prepend(image);
+  });
 }
 
 function renderContacts() {
   const contacts = state.snapshot?.contacts ?? [];
   const query = $("contact-search").value.trim().toLocaleLowerCase();
   const online = contacts.filter(contact => contact.address).length;
+  const unread = contacts.reduce((total, contact) => total + contact.unread, 0);
+  $("unread-count").hidden = !unread;
+  $("unread-count").textContent = badgeText(unread);
+  $("go-chats").setAttribute("aria-label", unread ? `聊天，${unread} 条未读` : "聊天");
   $("online-filter-count").textContent = online;
   $("sidebar-subtitle").textContent = online ? `${online} 台设备在线` : "局域网联系人";
   $("show-all").classList.toggle("active", !state.onlineOnly);
@@ -127,7 +160,7 @@ function renderContacts() {
   $("show-all").setAttribute("aria-pressed", String(!state.onlineOnly));
   $("show-online").setAttribute("aria-pressed", String(state.onlineOnly));
   const listed = contacts.filter(contact => (!state.onlineOnly || contact.address) &&
-    (!query || `${contact.name} ${platforms[contact.platform]} ${contact.address ?? ""}`.toLocaleLowerCase().includes(query)));
+    (!query || `${contactTitle(contact)} ${deviceId(contact)} ${contact.name} ${platforms[contact.platform]} ${contact.address ?? ""}`.toLocaleLowerCase().includes(query)));
   const previousFocus = document.activeElement?.dataset.peer;
   const nodes = listed.map(contact => {
     const button = node("button", "contact");
@@ -141,11 +174,14 @@ function renderContacts() {
     avatar(picture, contact);
     const details = node("span", "contact-copy");
     const top = node("span", "contact-top");
-    top.append(node("strong", "contact-name", contact.name));
+    top.append(node("strong", "contact-name", contactTitle(contact)));
     if (contact.lastAt) top.append(node("span", "contact-time", timeFormat.format(contact.lastAt)));
     const bottom = node("span", "contact-bottom");
-    bottom.append(node("span", "contact-detail", contact.lastPreview ?? `${platforms[contact.platform]} · ${contact.address ? "在线" : "离线"}`));
-    if (contact.unread) bottom.append(node("span", "unread", contact.unread > 99 ? "99+" : contact.unread));
+    const description = contact.lastPreview ?? `${platforms[contact.platform]} · ${contact.address ? "在线" : "离线"}`;
+    const detail = node("span", "contact-detail", contact.remark ? `${deviceId(contact)} · ${description}` : description);
+    detail.title = detail.textContent;
+    bottom.append(detail);
+    if (contact.unread) bottom.append(node("span", "unread", badgeText(contact.unread)));
     details.append(top, bottom);
     button.append(picture, details);
     button.addEventListener("click", () => openChat(contact.id));
@@ -156,7 +192,7 @@ function renderContacts() {
   $("contact-empty").hidden = listed.length > 0;
   $("contact-empty").querySelector("strong").textContent = query ? "没有匹配的联系人" : state.onlineOnly ? "暂无在线设备" : "暂无联系人";
   $("contact-empty").lastElementChild.hidden = !query;
-  $("contact-empty").lastElementChild.textContent = "试试用户名、系统或 IP 地址";
+  $("contact-empty").lastElementChild.textContent = "试试备注、设备名或 IP 地址";
   $("welcome-title").textContent = online ? "选择联系人开始聊天" : "在局域网中寻找设备";
   if (online) {
     $("welcome-description").textContent = "点击左侧的在线设备，发送消息、图片或文件。";
@@ -169,9 +205,10 @@ function renderContacts() {
 function renderLocal(snapshot) {
   document.documentElement.dataset.platform = snapshot.device.platform;
   const address = snapshot.addresses[0];
-  $("own-avatar").textContent = initial(snapshot.device.name);
-  $("own-avatar").title = `本机 ID · ${snapshot.device.name}`;
-  $("own-name").textContent = snapshot.device.name;
+  avatar($("own-avatar"), snapshot.device);
+  $("own-avatar").title = `本机资料 · ${deviceId(snapshot.device)}`;
+  $("own-name").textContent = deviceId(snapshot.device);
+  $("own-name").title = deviceId(snapshot.device);
   $("own-address").textContent = address ?? "未检测到局域网地址";
   $("copy-address").disabled = !address;
   const warning = Boolean(snapshot.discoveryStatus);
@@ -219,7 +256,7 @@ function openChat(peer) {
   const device = contactById(peer);
   if (!device) return;
   if (!state.drafts.has(peer)) state.drafts.set(peer, { text: "", textId: null, files: [], sending: false });
-  state.view = { peer, device, messages: [], lastSeq: 0, marked: 0, initialized: false, pending: false };
+  state.view = { peer, device, messages: [], lastSeq: 0, marked: 0, initialized: false, pending: false, motion: new Map() };
   $("workspace").classList.add("open-chat");
   $("welcome").hidden = true;
   $("chat").hidden = false;
@@ -254,10 +291,10 @@ function renderChatHeader() {
   if (contact) state.view.device = contact;
   const device = state.view.device;
   avatar($("chat-avatar"), { ...device, address: contact?.address });
-  $("chat-name").textContent = device.name;
+  $("chat-name").textContent = contactTitle(device);
   $("chat-status").replaceChildren(
     node("i", contact?.address ? "status-dot" : "status-dot offline"),
-    `${contact?.address ? "在线" : "离线"} · ${platforms[device.platform]}`
+    `${contact?.address ? "在线" : "离线"} · ${platforms[device.platform]}${device.remark ? " · " + deviceId(device) : ""}`
   );
   refreshComposer();
   if ($("peer-info").open) renderPeerInfo();
@@ -275,10 +312,11 @@ async function syncChat(view) {
       view.initialized = true;
     }
     const follow = first || nearBottom();
-    if (messages.length) appendMessages(view, messages);
+    const animations = appendMessages(view, messages);
     $("chat-empty").hidden = view.messages.length > 0;
     $("copy-chat").disabled = !view.messages.length;
-    if (follow) scrollBottom();
+    if (follow || animations.length) scrollBottom();
+    for (const { bubble, origin } of animations) animateSentBubble(bubble, origin);
     markReadIfVisible();
   } finally {
     view.pending = false;
@@ -287,6 +325,7 @@ async function syncChat(view) {
 
 function appendMessages(view, messages) {
   const fragment = document.createDocumentFragment();
+  const animations = [];
   let previous = view.messages.at(-1);
   for (const message of messages) {
     const date = dayFormat.format(message.sentAt);
@@ -295,12 +334,29 @@ function appendMessages(view, messages) {
       separator.append(node("span", "", date));
       fragment.append(separator);
     }
-    fragment.append(messageRow(message));
+    const row = messageRow(message);
+    if (message.outgoing && view.motion.has(message.id)) {
+      animations.push({ bubble: row.firstElementChild, origin: view.motion.get(message.id) });
+      view.motion.delete(message.id);
+    }
+    fragment.append(row);
     previous = message;
   }
   view.messages.push(...messages);
   view.lastSeq = view.messages.at(-1)?.seq ?? 0;
   $("messages").append(fragment);
+  return animations;
+}
+
+function animateSentBubble(bubble, origin) {
+  if (document.hidden || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const destination = bubble.getBoundingClientRect();
+  const vertical = Math.max(0, Math.min(180, origin.top - destination.top));
+  const horizontal = Math.max(-80, Math.min(80, origin.right - destination.right));
+  bubble.animate([
+    { transform: `translate(${horizontal}px, ${vertical}px) scale(.97)`, opacity: .45 },
+    { transform: "translate(0, 0) scale(1)", opacity: 1 }
+  ], { duration: 210, easing: "cubic-bezier(.18,.75,.28,1)" });
 }
 
 async function loadOlder() {
@@ -332,7 +388,7 @@ async function loadOlder() {
 function markReadIfVisible() {
   const view = state.view;
   const contact = currentContact();
-  if (!contact?.unread || !view || view.marked >= view.lastSeq || !document.hasFocus() || !nearBottom()) return;
+  if (!contact?.unread || !view || view.marked >= view.lastSeq || document.hidden || !document.hasFocus() || document.querySelector("dialog[open]") || !nearBottom()) return;
   const through = view.lastSeq;
   view.marked = through;
   invoke("mark_read", { peer: view.peer, through }).catch(() => {
@@ -498,13 +554,15 @@ function adjustComposer() {
 async function send() {
   if ($("send").disabled || !currentContact()) return;
   closeEmoji();
-  const peer = state.view.peer;
+  const view = state.view;
+  const peer = view.peer;
   const draft = activeDraft();
   draft.sending = true;
   renderQueue();
   try {
     if (draft.text.trim()) {
       draft.textId ??= id();
+      view.motion.set(draft.textId, $("draft").getBoundingClientRect());
       await invoke("send_text", { peer, id: draft.textId, text: draft.text });
       draft.text = "";
       draft.textId = null;
@@ -531,6 +589,7 @@ async function send() {
       void poll();
     }
   } catch (error) {
+    view.motion.delete(draft.textId);
     for (const file of draft.files) file.progress = null;
     toast(String(error));
   } finally {
@@ -557,18 +616,76 @@ function addressButton(address) {
 }
 
 function renderSettings() {
-  const snapshot = state.snapshot;
-  $("setting-name").textContent = snapshot?.device.name ?? "—";
-  $("setting-addresses").replaceChildren(...(snapshot?.addresses.length ? snapshot.addresses.map(addressButton) : ["未检测到局域网地址"]));
+  const device = state.snapshot?.device;
+  $("setting-name").textContent = device ? deviceId(device) : "—";
+  $("setting-user").textContent = device ? `系统用户 · ${device.name}` : "";
+  $("avatar-choose").disabled = state.avatarBusy || !device;
+  $("avatar-clear").disabled = state.avatarBusy;
+  $("avatar-clear").hidden = !device?.avatarId;
+  if (device) avatar($("profile-avatar"), device);
+  const addresses = state.snapshot?.addresses;
+  $("setting-addresses").replaceChildren(...(addresses?.length ? addresses.map(addressButton) : ["未检测到局域网地址"]));
+}
+
+function openSettings() {
+  $("avatar-error").hidden = true;
+  renderSettings();
+  $("settings").showModal();
+}
+
+async function editAvatar(command) {
+  if (state.avatarBusy) return;
+  state.avatarBusy = true;
+  $("avatar-error").hidden = true;
+  renderSettings();
+  try {
+    await invoke(command);
+    await poll();
+  } catch (error) {
+    $("avatar-error").textContent = `无法更新头像：${error}`;
+    $("avatar-error").hidden = false;
+  } finally {
+    state.avatarBusy = false;
+    renderSettings();
+  }
 }
 
 function renderPeerInfo() {
   const peer = state.view.device;
   const online = currentContact()?.address;
-  $("info-name").textContent = peer.name;
+  $("info-name").textContent = contactTitle(peer);
+  $("info-id").textContent = deviceId(peer);
+  $("info-user").textContent = peer.name;
   $("info-platform").textContent = platforms[peer.platform];
   $("info-status").textContent = online ? "在线" : "离线";
   $("info-address").replaceChildren(online ? addressButton(online) : "—");
+}
+
+function openPeerInfo() {
+  $("peer-remark").value = state.view.device.remark ?? "";
+  $("remark-error").hidden = true;
+  renderPeerInfo();
+  $("peer-info").showModal();
+}
+
+async function saveRemark(event) {
+  event.preventDefault();
+  const button = $("remark-save");
+  const view = state.view;
+  const remark = $("peer-remark").value.trim();
+  button.disabled = true;
+  $("remark-error").hidden = true;
+  try {
+    await invoke("set_remark", { peer: view.peer, remark });
+    view.device = { ...view.device, remark };
+    $("peer-info").close();
+    await poll();
+  } catch (error) {
+    $("remark-error").textContent = `无法保存备注：${error}`;
+    $("remark-error").hidden = false;
+  } finally {
+    button.disabled = false;
+  }
 }
 
 function openManual() {
@@ -593,10 +710,67 @@ function closeEmoji() {
   $("emoji-toggle").setAttribute("aria-expanded", "false");
 }
 
+function savedColor(key) {
+  const color = localStorage.getItem(key);
+  return /^#[0-9a-f]{6}$/i.test(color) ? color.toLowerCase() : null;
+}
+
+function contrastInk(color) {
+  const rgb = color.slice(1).match(/../g).map(channel => parseInt(channel, 16) / 255);
+  const [r, g, b] = rgb.map(value => value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4);
+  return r * .2126 + g * .7152 + b * .0722 > .179 ? "#000000" : "#ffffff";
+}
+
 function setTheme(preference) {
   const dark = preference === "dark" || (preference === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
-  document.documentElement.dataset.theme = dark ? "dark" : "light";
-  document.documentElement.style.colorScheme = dark ? "dark" : "light";
+  const root = document.documentElement;
+  root.dataset.theme = dark ? "dark" : "light";
+  root.style.colorScheme = root.dataset.theme;
+  root.toggleAttribute("data-custom-accent", Boolean(state.accent));
+  const accent = state.accent ?? (dark ? "#7759ed" : "#6247d7");
+  const background = state.chatBackground ?? (dark ? "#191624" : "#f7f7fb");
+  root.style.setProperty("--picked-accent", accent);
+  root.style.setProperty("--picked-accent-ink", contrastInk(accent));
+  if (state.chatBackground) {
+    root.style.setProperty("--chat-background", background);
+    root.style.setProperty("--chat-foreground", contrastInk(background));
+  } else {
+    root.style.removeProperty("--chat-background");
+    root.style.removeProperty("--chat-foreground");
+  }
+  $("accent-color").value = accent;
+  $("accent-value").textContent = accent.toUpperCase();
+  $("background-color").value = background;
+  $("background-value").textContent = background.toUpperCase();
+  $("reset-colors").disabled = !state.accent && !state.chatBackground;
+}
+
+function setupAppearance() {
+  $("theme").value = localStorage.getItem("appearance") ?? "light";
+  state.accent = savedColor("accent");
+  state.chatBackground = savedColor("chatBackground");
+  const apply = () => setTheme($("theme").value);
+  $("theme").addEventListener("change", () => {
+    localStorage.setItem("appearance", $("theme").value);
+    apply();
+  });
+  for (const [field, key] of [["accent-color", "accent"], ["background-color", "chatBackground"]]) {
+    const input = $(field);
+    input.addEventListener("input", () => {
+      state[key] = input.value;
+      localStorage.setItem(key, input.value);
+      apply();
+    });
+  }
+  $("reset-colors").addEventListener("click", () => {
+    for (const key of ["accent", "chatBackground"]) {
+      localStorage.removeItem(key);
+      state[key] = null;
+    }
+    apply();
+  });
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", apply);
+  apply();
 }
 
 function windowError(error) { toast(`窗口操作失败：${error}`); }
@@ -634,13 +808,7 @@ function setupWindow() {
 
 function setup() {
   document.querySelectorAll("[data-icon]").forEach(element => setIcon(element, element.dataset.icon));
-  $("theme").value = localStorage.getItem("appearance") ?? "light";
-  setTheme($("theme").value);
-  $("theme").addEventListener("change", () => {
-    localStorage.setItem("appearance", $("theme").value);
-    setTheme($("theme").value);
-  });
-  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => setTheme($("theme").value));
+  setupAppearance();
   if (!tauri) {
     $("discovery-label").textContent = "请在邻讯桌面应用中打开";
     return;
@@ -652,8 +820,12 @@ function setup() {
   $("go-chats").addEventListener("click", closeChat);
   $("back").addEventListener("click", closeChat);
   $("copy-address").addEventListener("click", () => clipboard(state.snapshot.addresses[0], "已复制本机连接地址"));
-  $("settings-open").addEventListener("click", () => { renderSettings(); $("settings").showModal(); });
-  $("chat-info").addEventListener("click", () => { renderPeerInfo(); $("peer-info").showModal(); });
+  $("settings-open").addEventListener("click", openSettings);
+  $("own-avatar").addEventListener("click", openSettings);
+  $("avatar-choose").addEventListener("click", () => editAvatar("choose_avatar"));
+  $("avatar-clear").addEventListener("click", () => editAvatar("clear_avatar"));
+  $("chat-info").addEventListener("click", openPeerInfo);
+  $("remark-form").addEventListener("submit", saveRemark);
   $("add-peer").addEventListener("click", openManual);
   $("manual-open").addEventListener("click", openManual);
   $("older").addEventListener("click", loadOlder);

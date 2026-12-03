@@ -44,6 +44,13 @@ impl Store {
                text TEXT, file_name TEXT, file_size INTEGER, file_key TEXT,
                UNIQUE (peer_id, id, outgoing)
              );
+             CREATE TABLE IF NOT EXISTS peer_profiles (
+               peer_id BLOB PRIMARY KEY REFERENCES peers(id), device_name TEXT, avatar_id BLOB,
+               remark TEXT NOT NULL DEFAULT ''
+             );
+             CREATE TABLE IF NOT EXISTS avatars (
+               device_id BLOB PRIMARY KEY, version BLOB NOT NULL, png BLOB NOT NULL
+             );
              CREATE INDEX IF NOT EXISTS chat_order ON messages(peer_id, seq);
              CREATE TABLE IF NOT EXISTS manual_hosts (address TEXT PRIMARY KEY);",
         )?;
@@ -94,11 +101,93 @@ impl Store {
     }
 
     pub fn save_peer(&self, peer: &Device) -> Result<()> {
-        self.connection().execute(
+        let mut connection = self.connection();
+        let transaction = connection.transaction()?;
+        transaction.execute(
             "INSERT INTO peers (id, name, platform) VALUES (?1, ?2, ?3)
              ON CONFLICT(id) DO UPDATE SET name=excluded.name, platform=excluded.platform
              WHERE peers.name != excluded.name OR peers.platform != excluded.platform",
             params![peer.id.as_bytes().as_slice(), peer.name, peer.platform],
+        )?;
+        transaction.execute(
+            "INSERT INTO peer_profiles (peer_id, device_name, avatar_id) VALUES (?1, ?2, ?3)
+             ON CONFLICT(peer_id) DO UPDATE SET device_name=excluded.device_name, avatar_id=excluded.avatar_id
+             WHERE device_name IS NOT excluded.device_name OR avatar_id IS NOT excluded.avatar_id",
+            params![peer.id.as_bytes().as_slice(), peer.device_name, peer.avatar_id.as_ref().map(|id| id.as_bytes().as_slice())],
+        )?;
+        transaction.execute(
+            "DELETE FROM avatars WHERE device_id=?1 AND version IS NOT ?2",
+            params![
+                peer.id.as_bytes().as_slice(),
+                peer.avatar_id.as_ref().map(|id| id.as_bytes().as_slice())
+            ],
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    pub fn set_remark(&self, peer: Uuid, remark: &str) -> Result<bool> {
+        Ok(self.connection().execute(
+            "INSERT INTO peer_profiles (peer_id, remark)
+             SELECT id, ?2 FROM peers WHERE id=?1
+             ON CONFLICT(peer_id) DO UPDATE SET remark=excluded.remark WHERE remark IS NOT excluded.remark",
+            params![peer.as_bytes().as_slice(), remark],
+        )? > 0)
+    }
+
+    pub fn avatar_id(&self, device: Uuid) -> Result<Option<Uuid>> {
+        Ok(self
+            .connection()
+            .query_row(
+                "SELECT version FROM avatars WHERE device_id=?1",
+                [device.as_bytes().as_slice()],
+                |row| uuid_column(row, 0),
+            )
+            .optional()?)
+    }
+
+    pub fn avatar(&self, device: Uuid, version: Uuid) -> Result<Option<Vec<u8>>> {
+        Ok(self
+            .connection()
+            .query_row(
+                "SELECT png FROM avatars WHERE device_id=?1 AND version=?2",
+                params![device.as_bytes().as_slice(), version.as_bytes().as_slice()],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    pub fn set_own_avatar(&self, device: Uuid, image: Option<(Uuid, &[u8])>) -> Result<()> {
+        let connection = self.connection();
+        if let Some((version, png)) = image {
+            connection.execute(
+                "INSERT INTO avatars (device_id, version, png) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(device_id) DO UPDATE SET version=excluded.version, png=excluded.png",
+                params![
+                    device.as_bytes().as_slice(),
+                    version.as_bytes().as_slice(),
+                    png
+                ],
+            )?;
+        } else {
+            connection.execute(
+                "DELETE FROM avatars WHERE device_id=?1",
+                [device.as_bytes().as_slice()],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn cache_avatar(&self, device: Uuid, version: Uuid, png: &[u8]) -> Result<()> {
+        self.connection().execute(
+            "INSERT INTO avatars (device_id, version, png)
+             SELECT peer_id, avatar_id, ?3 FROM peer_profiles WHERE peer_id=?1 AND avatar_id=?2
+             ON CONFLICT(device_id) DO UPDATE SET version=excluded.version, png=excluded.png",
+            params![
+                device.as_bytes().as_slice(),
+                version.as_bytes().as_slice(),
+                png
+            ],
         )?;
         Ok(())
     }
@@ -108,11 +197,13 @@ impl Store {
         let mut statement = connection.prepare(
             "SELECT p.id, p.name, p.platform, COALESCE(m.seq, 0), m.sent_at,
                     COALESCE(substr(m.text, 1, 100), m.file_name),
+                    profile.device_name, profile.avatar_id, COALESCE(profile.remark, ''),
                     (SELECT count(*) FROM messages n
                       WHERE n.peer_id=p.id AND n.seq>p.read_through AND NOT n.outgoing)
              FROM peers p
+             LEFT JOIN peer_profiles profile ON profile.peer_id=p.id
              LEFT JOIN messages m ON m.seq=(SELECT max(seq) FROM messages WHERE peer_id=p.id)
-             ORDER BY m.seq DESC, p.name COLLATE NOCASE, p.id",
+             ORDER BY m.seq DESC, COALESCE(NULLIF(profile.remark, ''), profile.device_name, p.name) COLLATE NOCASE, p.id",
         )?;
         let contacts = statement
             .query_map([], |row| {
@@ -121,11 +212,17 @@ impl Store {
                         id: uuid_column(row, 0)?,
                         name: row.get(1)?,
                         platform: row.get(2)?,
+                        device_name: row.get(6)?,
+                        avatar_id: match row.get_ref(7)? {
+                            rusqlite::types::ValueRef::Null => None,
+                            _ => Some(uuid_column(row, 7)?),
+                        },
                     },
                     last_seq: row.get(3)?,
                     last_at: row.get(4)?,
                     last_preview: row.get(5)?,
-                    unread: row.get(6)?,
+                    remark: row.get(8)?,
+                    unread: row.get(9)?,
                     address: None,
                 })
             })?
@@ -190,7 +287,8 @@ impl Store {
     pub fn transcript(&self, peer: Uuid, own_name: &str) -> Result<String> {
         let connection = self.connection();
         let peer_name: String = connection.query_row(
-            "SELECT name FROM peers WHERE id=?1",
+            "SELECT COALESCE(NULLIF(profile.remark, ''), profile.device_name, p.name)
+             FROM peers p LEFT JOIN peer_profiles profile ON profile.peer_id=p.id WHERE p.id=?1",
             [peer.as_bytes().as_slice()],
             |row| row.get(0),
         )?;
@@ -224,9 +322,19 @@ impl Store {
         Ok(transcript)
     }
 
+    pub fn unread_count(&self) -> Result<i64> {
+        Ok(self.connection().query_row(
+            "SELECT count(*) FROM peers p JOIN messages m ON m.peer_id=p.id AND m.seq>p.read_through
+             WHERE NOT m.outgoing",
+            [],
+            |row| row.get(0),
+        )?)
+    }
+
     pub fn mark_read(&self, peer: Uuid, through: i64) -> Result<bool> {
         Ok(self.connection().execute(
-            "UPDATE peers SET read_through=?2 WHERE id=?1 AND read_through<?2",
+            "UPDATE peers SET read_through=?2 WHERE id=?1 AND read_through<?2
+             AND EXISTS (SELECT 1 FROM messages WHERE peer_id=?1 AND seq=?2)",
             params![peer.as_bytes().as_slice(), through],
         )? > 0)
     }

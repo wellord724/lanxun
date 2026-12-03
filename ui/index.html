@@ -24,10 +24,13 @@
 
     <div class="workspace" id="workspace">
       <nav class="rail" aria-label="应用导航">
-        <button type="button" id="go-chats" class="rail-button current" title="聊天" aria-label="聊天" data-icon="chat"></button>
+        <div class="rail-chat">
+          <button type="button" id="go-chats" class="rail-button current" title="聊天" aria-label="聊天" data-icon="chat"></button>
+          <span id="unread-count" class="rail-unread" aria-hidden="true" hidden></span>
+        </div>
         <div class="rail-bottom">
           <button type="button" id="settings-open" class="rail-button" title="设置" aria-label="设置" data-icon="settings"></button>
-          <div class="rail-account" id="own-avatar" title="本机账号">·</div>
+          <button type="button" class="rail-account avatar" id="own-avatar" title="本机资料" aria-label="本机资料">·</button>
         </div>
       </nav>
 
@@ -39,7 +42,7 @@
           </div>
           <label class="search">
             <span data-icon="search"></span>
-            <input type="search" id="contact-search" placeholder="搜索联系人" aria-label="搜索联系人" autocomplete="off">
+            <input type="search" id="contact-search" placeholder="搜索联系人或设备" aria-label="搜索联系人" autocomplete="off">
             <kbd id="search-shortcut" aria-hidden="true">Ctrl K</kbd>
           </label>
           <div class="filters" aria-label="联系人筛选">
@@ -153,17 +156,53 @@
   <dialog id="settings" class="dialog">
     <div class="dialog-header"><div class="dialog-icon" data-icon="settings"></div><button type="button" class="icon-button dismiss" aria-label="关闭" data-icon="close"></button></div>
     <h2>设置</h2>
-    <div class="setting"><div><strong>本机 ID</strong><p>来自当前系统用户名</p></div><span id="setting-name"></span></div>
-    <div class="setting"><div><strong>外观</strong><p>更改聊天界面的颜色</p></div>
-      <select id="theme" aria-label="外观"><option value="light">浅色</option><option value="dark">深色</option><option value="system">跟随系统</option></select>
-    </div>
+    <section class="profile-setting" aria-label="本机资料">
+      <div id="profile-avatar" class="avatar profile-avatar"></div>
+      <div class="profile-identity">
+        <span>设备 ID</span>
+        <strong id="setting-name"></strong>
+        <span id="setting-user"></span>
+      </div>
+      <div class="profile-actions">
+        <button type="button" id="avatar-choose" class="outline-button">更换头像</button>
+        <button type="button" id="avatar-clear" class="small-button" hidden>移除</button>
+      </div>
+    </section>
+    <p id="avatar-error" class="form-error" role="alert" hidden></p>
+    <section class="appearance-setting" aria-label="外观">
+      <div class="setting appearance-title">
+        <strong>外观</strong>
+        <select id="theme" aria-label="外观模式"><option value="light">浅色</option><option value="dark">深色</option><option value="system">跟随系统</option></select>
+      </div>
+      <div class="theme-colors">
+        <label class="theme-color">
+          <span><strong>强调色</strong><span class="color-value" id="accent-value"></span></span>
+          <input type="color" id="accent-color" aria-label="强调色" value="#6247d7">
+        </label>
+        <label class="theme-color">
+          <span><strong>聊天背景</strong><span class="color-value" id="background-value"></span></span>
+          <input type="color" id="background-color" aria-label="聊天背景" value="#f7f7fb">
+        </label>
+      </div>
+      <button type="button" class="small-button" id="reset-colors" disabled>恢复默认配色</button>
+    </section>
     <div class="setting address-setting"><strong>本机连接地址</strong><div id="setting-addresses"></div></div>
-    <p class="settings-note">消息和文件在设备间直接传输。请在可信的局域网中使用。</p>
+
   </dialog>
 
   <dialog id="peer-info" class="dialog">
     <div class="dialog-header"><div class="dialog-icon" data-icon="monitor"></div><button type="button" class="icon-button dismiss" aria-label="关闭" data-icon="close"></button></div>
     <h2 id="info-name">设备信息</h2>
+    <form id="remark-form" class="remark-form">
+      <label for="peer-remark">联系人备注</label>
+      <div class="remark-row">
+        <input type="text" id="peer-remark" placeholder="输入只在本机显示的备注" maxlength="64" autocomplete="off">
+        <button type="submit" id="remark-save" class="primary-button">保存</button>
+      </div>
+      <p class="form-error" id="remark-error" role="alert" hidden></p>
+    </form>
+    <div class="setting"><strong>设备 ID</strong><span id="info-id" class="selectable"></span></div>
+    <div class="setting"><strong>系统用户</strong><span id="info-user" class="selectable"></span></div>
     <div class="setting"><strong>系统</strong><span id="info-platform"></span></div>
     <div class="setting"><strong>连接状态</strong><span id="info-status"></span></div>
     <div class="setting address-setting"><strong>连接地址</strong><div id="info-address"></div></div>

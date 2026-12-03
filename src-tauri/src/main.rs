@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod avatar;
+mod badge;
 mod model;
 mod network;
 mod store;
@@ -57,14 +59,61 @@ fn history(
 
 #[tauri::command]
 fn mark_read(state: State<'_, Arc<Core>>, peer: Uuid, through: i64) -> CommandResult<()> {
-    if state
-        .store
+    state
         .mark_read(peer, through)
-        .map_err(|error| error.to_string())?
-    {
-        state.changed();
-    }
-    Ok(())
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn set_remark(state: State<'_, Arc<Core>>, peer: Uuid, remark: String) -> CommandResult<()> {
+    state
+        .set_remark(peer, &remark)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+async fn choose_avatar(
+    state: State<'_, Arc<Core>>,
+    app: AppHandle,
+    window: WebviewWindow,
+) -> CommandResult<bool> {
+    let core = Arc::clone(&state);
+    background(move || {
+        let Some(path) = app
+            .dialog()
+            .file()
+            .set_parent(&window)
+            .set_title("选择头像")
+            .add_filter("图片", &["png", "jpg", "jpeg", "webp", "gif"])
+            .blocking_pick_file()
+        else {
+            return Ok(false);
+        };
+        let png = avatar::from_file(&path.into_path()?)?;
+        core.set_avatar(Some(png))?;
+        Ok(true)
+    })
+    .await
+}
+
+#[tauri::command]
+fn clear_avatar(state: State<'_, Arc<Core>>) -> CommandResult<()> {
+    state.set_avatar(None).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+async fn avatar_image(
+    state: State<'_, Arc<Core>>,
+    peer: Uuid,
+    version: Uuid,
+) -> CommandResult<Option<String>> {
+    let core = Arc::clone(&state);
+    background(move || {
+        Ok(core
+            .avatar(peer, version)?
+            .map(|png| format!("data:image/png;base64,{}", STANDARD.encode(png))))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -204,11 +253,22 @@ fn main() {
                 .map(|account| display_name(&account, 80))
                 .filter(|account| !account.is_empty())
                 .unwrap_or_else(|| "用户".into());
-            let core = Core::start(&root, name, CHAT_PORT, DISCOVERY_PORT).map_err(|error| {
-                let message = format!("无法启动邻讯：{error}");
-                eprintln!("{message}");
-                std::io::Error::other(message)
-            })?;
+            let device_name = whoami::hostname()
+                .ok()
+                .map(|hostname| display_name(&hostname, 80))
+                .filter(|hostname| !hostname.is_empty());
+            let core = Core::start(&root, name, device_name, CHAT_PORT, DISCOVERY_PORT).map_err(
+                |error| {
+                    let message = format!("无法启动邻讯：{error}");
+                    eprintln!("{message}");
+                    std::io::Error::other(message)
+                },
+            )?;
+            if let Some(window) = app.get_webview_window("main") {
+                if let Err(error) = badge::start(window, &core) {
+                    eprintln!("无法更新系统未读角标：{error}");
+                }
+            }
             app.manage(core);
             Ok(())
         })
@@ -218,6 +278,10 @@ fn main() {
             connect_address,
             history,
             mark_read,
+            set_remark,
+            choose_avatar,
+            clear_avatar,
+            avatar_image,
             transcript,
             send_text,
             pick_attachments,

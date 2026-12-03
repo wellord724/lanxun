@@ -6,6 +6,8 @@ use uuid::Uuid;
 pub const MAX_TEXT_BYTES: usize = 64 * 1024;
 pub const MAX_FILE_BYTES: u64 = 1024 * 1024 * 1024;
 pub const PAGE_SIZE: usize = 80;
+pub const AVATAR_SIDE: u32 = 96;
+pub const MAX_AVATAR_BYTES: usize = 48 * 1024;
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -13,6 +15,16 @@ pub struct Device {
     pub id: Uuid,
     pub name: String,
     pub platform: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar_id: Option<Uuid>,
+}
+
+impl Device {
+    pub fn display_id(&self) -> &str {
+        self.device_name.as_deref().unwrap_or(&self.name)
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -25,6 +37,7 @@ pub struct Hello {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Payload {
     Probe,
+    Avatar { version: Uuid },
     Text { id: Uuid, text: String },
     File { id: Uuid, name: String, size: u64 },
 }
@@ -48,7 +61,9 @@ impl Message {
         let (id, text, file_name, file_size) = match payload {
             Payload::Text { id, text } => (id, Some(text), None, None),
             Payload::File { id, name, size } => (id, None, Some(name), Some(size)),
-            Payload::Probe => unreachable!("probes are never stored as messages"),
+            Payload::Probe | Payload::Avatar { .. } => {
+                unreachable!("only chat messages are stored")
+            }
         };
         Self {
             seq: 0,
@@ -71,6 +86,7 @@ impl Message {
 pub struct Contact {
     #[serde(flatten)]
     pub device: Device,
+    pub remark: String,
     pub last_seq: i64,
     pub last_at: Option<i64>,
     pub last_preview: Option<String>,

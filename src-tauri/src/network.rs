@@ -1,6 +1,6 @@
 use crate::model::{
-    display_name, file_name, Device, Hello, Message, Overview, Payload, MAX_FILE_BYTES,
-    MAX_TEXT_BYTES,
+    display_name, file_name, Device, Hello, Message, Overview, Payload, MAX_AVATAR_BYTES,
+    MAX_FILE_BYTES, MAX_TEXT_BYTES,
 };
 use crate::store::{Result, Store};
 use if_addrs::{get_if_addrs, IfAddr, Ifv4Addr};
@@ -12,6 +12,7 @@ use std::io::{self, Read, Seek, Write};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream, UdpSocket};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -45,6 +46,7 @@ struct Request {
 #[serde(tag = "status", rename_all = "snake_case")]
 enum Reply {
     Here { hello: Hello },
+    Avatar { size: usize },
     Ready,
     Stored,
     Error { message: String },
@@ -58,6 +60,8 @@ struct LivePeer {
 pub struct Core {
     pub store: Store,
     local: Hello,
+    own_avatar: Mutex<Option<Uuid>>,
+    unread_listener: Mutex<Option<SyncSender<()>>>,
     live: Mutex<HashMap<Uuid, LivePeer>>,
     networks: Mutex<Vec<Ifv4Addr>>,
     revision: AtomicU64,
@@ -67,7 +71,13 @@ pub struct Core {
 }
 
 impl Core {
-    pub fn start(root: &Path, name: String, port: u16, discovery_port: u16) -> Result<Arc<Self>> {
+    pub fn start(
+        root: &Path,
+        name: String,
+        device_name: Option<String>,
+        port: u16,
+        discovery_port: u16,
+    ) -> Result<Arc<Self>> {
         let store = Store::open(root)?;
         let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).or_else(|error| {
             if error.kind() != io::ErrorKind::AddrInUse {
@@ -80,10 +90,14 @@ impl Core {
                 id: store.id()?,
                 name,
                 platform: std::env::consts::OS.to_owned(),
+                device_name,
+                avatar_id: None,
             },
             port: listener.local_addr()?.port(),
         };
         let core = Arc::new(Self {
+            own_avatar: Mutex::new(store.avatar_id(local.device.id)?),
+            unread_listener: Mutex::new(None),
             local,
             store,
             live: Mutex::new(HashMap::new()),
@@ -109,7 +123,91 @@ impl Core {
     }
 
     pub fn name(&self) -> &str {
-        &self.local.device.name
+        self.local.device.display_id()
+    }
+
+    fn hello(&self) -> Hello {
+        let mut hello = self.local.clone();
+        hello.device.avatar_id = *self.own_avatar.lock().expect("local avatar lock");
+        hello
+    }
+
+    pub fn subscribe_unread(&self) -> Receiver<()> {
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let _ = sender.try_send(());
+        *self.unread_listener.lock().expect("unread listener lock") = Some(sender);
+        receiver
+    }
+
+    fn unread_changed(&self) {
+        if let Some(listener) = self
+            .unread_listener
+            .lock()
+            .expect("unread listener lock")
+            .as_ref()
+        {
+            let _ = listener.try_send(());
+        }
+    }
+
+    pub fn mark_read(&self, peer: Uuid, through: i64) -> Result<()> {
+        if self.store.mark_read(peer, through)? {
+            self.changed();
+            self.unread_changed();
+        }
+        Ok(())
+    }
+
+    pub fn set_remark(&self, peer: Uuid, remark: &str) -> Result<()> {
+        if self.store.set_remark(peer, &display_name(remark, 64))? {
+            self.changed();
+        }
+        Ok(())
+    }
+
+    pub fn set_avatar(&self, png: Option<Vec<u8>>) -> Result<()> {
+        let mut avatar = self.own_avatar.lock().expect("local avatar lock");
+        let new_image = png.as_deref().map(|png| (Uuid::new_v4(), png));
+        self.store.set_own_avatar(self.local.device.id, new_image)?;
+        *avatar = new_image.map(|(id, _)| id);
+        drop(avatar);
+        self.changed();
+        self.refresh();
+        Ok(())
+    }
+
+    pub fn avatar(&self, peer: Uuid, version: Uuid) -> Result<Option<Vec<u8>>> {
+        let cached = self.store.avatar(peer, version)?;
+        if cached.is_some() || peer == self.local.device.id {
+            return Ok(cached);
+        }
+        let request = Request {
+            from: self.hello(),
+            to: Some(peer),
+            payload: Payload::Avatar { version },
+        };
+        let timeout = Duration::from_millis(1400);
+        for address in self.endpoints(peer) {
+            let Ok(mut stream) = connect(address, timeout) else {
+                continue;
+            };
+            stream.set_read_timeout(Some(timeout))?;
+            let Ok(Reply::Avatar { size }) =
+                send_request(&mut stream, &request).and_then(|_| read_frame(&mut stream, 4096))
+            else {
+                continue;
+            };
+            if size == 0 || size > MAX_AVATAR_BYTES {
+                continue;
+            }
+            let mut png = vec![0; size];
+            if stream.read_exact(&mut png).is_ok() {
+                let png = crate::avatar::from_peer(&png)?;
+                self.store.cache_avatar(peer, version, &png)?;
+                return Ok(Some(png));
+            }
+        }
+        Ok(None)
     }
 
     pub fn refresh(&self) {
@@ -145,10 +243,12 @@ impl Core {
                 .and_then(|peer| peer.endpoints.first())
                 .map(|(address, _)| *address);
         }
-        contacts.retain(|contact| contact.address.is_some() || contact.last_seq > 0);
+        contacts.retain(|contact| {
+            contact.address.is_some() || contact.last_seq > 0 || !contact.remark.is_empty()
+        });
         Ok(Some(Overview {
             revision,
-            device: self.local.device.clone(),
+            device: self.hello().device,
             addresses,
             discovery_status,
             contacts,
@@ -181,6 +281,13 @@ impl Core {
         if hello.device.name.is_empty() {
             return Err("对方用户名为空".into());
         }
+        hello.device.device_name = hello
+            .device
+            .device_name
+            .as_deref()
+            .map(|name| display_name(name, 80))
+            .filter(|name| !name.is_empty());
+        hello.device.avatar_id = hello.device.avatar_id.filter(|id| !id.is_nil());
         hello.device.platform = match hello.device.platform.as_str() {
             "linux" | "macos" | "windows" => hello.device.platform,
             _ => "other".into(),
@@ -265,7 +372,7 @@ impl Core {
         send_request(
             &mut stream,
             &Request {
-                from: self.local.clone(),
+                from: self.hello(),
                 to: None,
                 payload: Payload::Probe,
             },
@@ -323,15 +430,8 @@ impl Core {
         Ok(())
     }
 
-    fn deliver(
-        &self,
-        peer: Uuid,
-        payload: &Payload,
-        mut file: Option<&mut File>,
-        progress: &mut impl FnMut(u64, u64),
-    ) -> Result<()> {
-        let endpoints: Vec<_> = self
-            .live
+    fn endpoints(&self, peer: Uuid) -> Vec<SocketAddrV4> {
+        self.live
             .lock()
             .expect("peer lock")
             .get(&peer)
@@ -343,12 +443,22 @@ impl Core {
                     .map(|(addr, _)| *addr)
                     .collect()
             })
-            .unwrap_or_default();
+            .unwrap_or_default()
+    }
+
+    fn deliver(
+        &self,
+        peer: Uuid,
+        payload: &Payload,
+        mut file: Option<&mut File>,
+        progress: &mut impl FnMut(u64, u64),
+    ) -> Result<()> {
+        let endpoints = self.endpoints(peer);
         if endpoints.is_empty() {
             return Err("对方暂时离线，等对方上线后再试".into());
         }
         let request = Request {
-            from: self.local.clone(),
+            from: self.hello(),
             to: Some(peer),
             payload: payload.clone(),
         };
@@ -415,7 +525,7 @@ impl Core {
             return write_frame(
                 stream,
                 &Reply::Here {
-                    hello: self.local.clone(),
+                    hello: self.hello(),
                 },
             );
         }
@@ -451,6 +561,15 @@ impl Core {
                     staged,
                 )?;
             }
+            Payload::Avatar { version } => {
+                let png = self
+                    .store
+                    .avatar(self.local.device.id, version)?
+                    .ok_or("头像已经更换")?;
+                write_frame(stream, &Reply::Avatar { size: png.len() })?;
+                stream.write_all(&png)?;
+                return Ok(());
+            }
             Payload::Probe => unreachable!(),
         }
         write_frame(stream, &Reply::Stored)
@@ -460,6 +579,9 @@ impl Core {
         let inserted = self.store.insert(peer, message)?;
         if inserted {
             self.changed();
+            if !message.outgoing {
+                self.unread_changed();
+            }
         }
         Ok(inserted)
     }
@@ -604,7 +726,7 @@ fn discover(core: Weak<Core>, port: u16) {
                 targets.dedup();
                 if let Ok(packet) = serde_json::to_vec(&Announcement {
                     service: "lanxun/1".into(),
-                    hello: active.local.clone(),
+                    hello: active.hello(),
                 }) {
                     for target in targets {
                         let _ = socket.send_to(&packet, SocketAddrV4::new(target, port));
@@ -744,9 +866,22 @@ mod tests {
     fn direct_chat_transfers_files_and_keeps_history_across_restart() {
         let linux_home = tempfile::tempdir().unwrap();
         let windows_home = tempfile::tempdir().unwrap();
-        let linux = Core::start(linux_home.path(), "chsu".into(), 0, available_udp_port()).unwrap();
-        let windows =
-            Core::start(windows_home.path(), "wel".into(), 0, available_udp_port()).unwrap();
+        let linux = Core::start(
+            linux_home.path(),
+            "chsu".into(),
+            None,
+            0,
+            available_udp_port(),
+        )
+        .unwrap();
+        let windows = Core::start(
+            windows_home.path(),
+            "wel".into(),
+            None,
+            0,
+            available_udp_port(),
+        )
+        .unwrap();
         let chsu = linux.local.device.id;
         let wel = windows.local.device.id;
         assert_ne!(chsu, wel);
@@ -808,14 +943,103 @@ mod tests {
     }
 
     #[test]
+    fn profile_updates_keep_local_remarks_and_badge_counts() {
+        let alice_home = tempfile::tempdir().unwrap();
+        let bob_home = tempfile::tempdir().unwrap();
+        let alice = Core::start(
+            alice_home.path(),
+            "alice".into(),
+            Some("desk-pc".into()),
+            0,
+            available_udp_port(),
+        )
+        .unwrap();
+        let bob = Core::start(
+            bob_home.path(),
+            "bob".into(),
+            Some("laptop".into()),
+            0,
+            available_udp_port(),
+        )
+        .unwrap();
+        let alice_id = alice.local.device.id;
+        let bob_id = bob.local.device.id;
+        bob.connect_address(&loopback(&alice).to_string()).unwrap();
+        assert_eq!(
+            bob.overview(None).unwrap().unwrap().contacts[0]
+                .device
+                .display_id(),
+            "desk-pc"
+        );
+        bob.set_remark(alice_id, "  书房电脑  ").unwrap();
+
+        let picture = alice_home.path().join("profile.png");
+        image::RgbaImage::from_pixel(150, 95, image::Rgba([214, 41, 66, 255]))
+            .save(&picture)
+            .unwrap();
+        let png = crate::avatar::from_file(&picture).unwrap();
+        alice.set_avatar(Some(png)).unwrap();
+        bob.probe(loopback(&alice), Duration::from_secs(1)).unwrap();
+        let profile = &bob.overview(None).unwrap().unwrap().contacts[0];
+        assert_eq!(profile.remark, "书房电脑");
+        assert_eq!(
+            alice.overview(None).unwrap().unwrap().contacts[0].remark,
+            ""
+        );
+        let avatar_id = profile.device.avatar_id.unwrap();
+        let received = bob.avatar(alice_id, avatar_id).unwrap().unwrap();
+        let decoded = image::load_from_memory(&received).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (96, 96));
+        assert_eq!(
+            bob.store.avatar(alice_id, avatar_id).unwrap().unwrap(),
+            received
+        );
+
+        let notification = bob.subscribe_unread();
+        notification.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert_eq!(bob.store.unread_count().unwrap(), 0);
+        let text_id = Uuid::new_v4();
+        alice.send_text(bob_id, text_id, "你好".into()).unwrap();
+        notification.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert_eq!(bob.store.unread_count().unwrap(), 1);
+        alice.send_text(bob_id, text_id, "你好".into()).unwrap();
+        assert!(notification.try_recv().is_err());
+        let through = bob.store.history(alice_id, None, None).unwrap()[0].seq;
+        bob.mark_read(alice_id, through).unwrap();
+        notification.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert_eq!(bob.store.unread_count().unwrap(), 0);
+
+        alice.set_avatar(None).unwrap();
+        bob.probe(loopback(&alice), Duration::from_secs(1)).unwrap();
+        let snapshot = bob.overview(None).unwrap().unwrap();
+        assert_eq!(snapshot.contacts[0].device.avatar_id, None);
+        assert_eq!(snapshot.contacts[0].remark, "书房电脑");
+    }
+
+    #[test]
+    fn old_frames_without_profile_fields_remain_readable() {
+        let frame = r#"{"device":{"id":"358936e0-cb27-448a-9180-0889ccc5de48","name":"chsu","platform":"linux"},"port":42764}"#;
+        let hello: Hello = serde_json::from_str(frame).unwrap();
+        assert_eq!(hello.device.display_id(), "chsu");
+        assert_eq!(hello.device.avatar_id, None);
+        assert_eq!(
+            serde_json::to_value(hello).unwrap(),
+            serde_json::from_str::<serde_json::Value>(frame).unwrap()
+        );
+    }
+
+    #[test]
     fn interrupted_file_is_removed_without_a_history_entry() {
         let home = tempfile::tempdir().unwrap();
-        let receiver = Core::start(home.path(), "wel".into(), 0, available_udp_port()).unwrap();
+        let receiver =
+            Core::start(home.path(), "wel".into(), None, 0, available_udp_port()).unwrap();
         let sender = Hello {
             device: Device {
                 id: Uuid::new_v4(),
                 name: "chsu".into(),
                 platform: "linux".into(),
+                device_name: None,
+                avatar_id: None,
             },
             port: CHAT_PORT,
         };
@@ -860,8 +1084,8 @@ mod tests {
         let first_home = tempfile::tempdir().unwrap();
         let second_home = tempfile::tempdir().unwrap();
         let port = available_udp_port();
-        let first = Core::start(first_home.path(), "chsu".into(), 0, port).unwrap();
-        let second = Core::start(second_home.path(), "wel".into(), 0, port).unwrap();
+        let first = Core::start(first_home.path(), "chsu".into(), None, 0, port).unwrap();
+        let second = Core::start(second_home.path(), "wel".into(), None, 0, port).unwrap();
         wait_for(|| {
             first
                 .overview(None)

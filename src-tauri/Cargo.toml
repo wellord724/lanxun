@@ -1,6 +1,6 @@
 [package]
 name = "lanxun"
-version = "0.1.0"
+version = "0.2.0"
 description = "Peer-to-peer messaging for your local network"
 authors = ["Lanxun contributors"]
 edition = "2021"
@@ -29,3 +29,6 @@ whoami = { version = "2", default-features = false, features = ["std"] }
 codegen-units = 1
 lto = true
 strip = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gio = "0.22"

@@ -1,6 +1,10 @@
-## 邻讯 · Lanxun
+## 邻讯 · Lanxun 0.2.0
 
-打开即可发现同一个 IPv4 局域网里的邻讯设备。支持聊天、默认表情、文件和图片拖拽、图片预览、复制对话及本地聊天历史。
+- 设置中可调整强调色、聊天背景、浅色或深色模式。
+- 可以更换头像，同一局域网的邻讯联系人会看到新头像。
+- 默认显示电脑的设备名，可在对话右上角给设备取本机备注。
+- 发送文字时，消息从输入区滑入会话。启用系统「减少动态效果」时会关闭动画。
+- Windows 任务栏、macOS Dock 和支持 Unity Launcher 协议的 Linux Dock 会显示未读数字，读完后清除。
 
 | 平台 | 下载文件 |
 | --- | --- |
@@ -9,4 +13,4 @@
 | macOS Intel | `Lanxun-macos-x64.dmg` |
 | Ubuntu / Debian x86-64 | `Lanxun-linux-amd64.deb` |
 
-`SHA256SUMS.txt` 包含所有安装包的校验值。Windows 安装包未做 Authenticode 签名，macOS 使用临时签名（ad-hoc），系统首次打开时可能要求确认。
+`SHA256SUMS.txt` 包含各安装包的校验值。Windows 安装包未签名，macOS 使用临时签名且未经 Apple 公证，首次打开时系统可能要求确认。

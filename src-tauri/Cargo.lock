@@ -1899,10 +1899,11 @@ dependencies = [
 
 [[package]]
 name = "lanxun"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
+ "gio",
  "if-addrs",
  "image",
  "rusqlite",
