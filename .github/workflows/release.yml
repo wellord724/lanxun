@@ -1,0 +1,144 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    name: Package ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: Linux x86-64
+            runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            bundle: deb
+            extension: .deb
+            asset: Lanxun-linux-amd64.deb
+          - platform: Windows x64
+            runner: windows-2025
+            target: x86_64-pc-windows-msvc
+            bundle: nsis
+            extension: .exe
+            asset: Lanxun-windows-x64-setup.exe
+          - platform: macOS Apple Silicon
+            runner: macos-15
+            target: aarch64-apple-darwin
+            bundle: dmg
+            extension: .dmg
+            asset: Lanxun-macos-arm64.dmg
+          - platform: macOS Intel
+            runner: macos-15-intel
+            target: x86_64-apple-darwin
+            bundle: dmg
+            extension: .dmg
+            asset: Lanxun-macos-x64.dmg
+    env:
+      CARGO_BUILD_JOBS: '3'
+      TARGET: ${{ matrix.target }}
+      BUNDLE: ${{ matrix.bundle }}
+      EXTENSION: ${{ matrix.extension }}
+      ASSET: ${{ matrix.asset }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Check release version
+        run: |
+          node -e 'const version = require("./src-tauri/tauri.conf.json").version; if (process.env.GITHUB_REF_NAME !== "v" + version) throw Error("The release tag must match the application version");'
+
+      - name: Install Linux desktop dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev
+
+      - name: Set up Rust
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup target add "$TARGET"
+          rustc --version
+
+      - run: npm ci
+
+      - name: Test messaging and file transfer
+        run: cargo test --locked --release --manifest-path src-tauri/Cargo.toml --target "$TARGET"
+
+      - name: Build installer
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ runner.os == 'macOS' && '-' || '' }}
+        run: npm run build -- --target "$TARGET" --bundles "$BUNDLE" -- --locked
+
+      - name: Collect installer
+        run: |
+          node --input-type=module <<'JS'
+          import { copyFileSync, mkdirSync, readdirSync } from "node:fs";
+          import { join } from "node:path";
+
+          const { TARGET, BUNDLE, EXTENSION, ASSET } = process.env;
+          const output = join("src-tauri", "target", TARGET, "release", "bundle", BUNDLE);
+          const files = readdirSync(output).filter(name => name.endsWith(EXTENSION));
+          if (files.length !== 1) throw Error(`Expected one installer in ${output}, found ${files.length}`);
+          mkdirSync("dist", { recursive: true });
+          copyFileSync(join(output, files[0]), join("dist", ASSET));
+          JS
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: installer-${{ matrix.target }}
+          path: dist/${{ matrix.asset }}
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          pattern: installer-*
+          path: dist
+          merge-multiple: true
+
+      - name: Generate checksums
+        working-directory: dist
+        run: |
+          sha256sum Lanxun-linux-amd64.deb Lanxun-windows-x64-setup.exe Lanxun-macos-arm64.dmg Lanxun-macos-x64.dmg > SHA256SUMS.txt
+
+      - name: Attach installers and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" \
+              --verify-tag --title "Lanxun $GITHUB_REF_NAME" --notes-file .github/release-notes.md
+          fi

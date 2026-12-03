@@ -1,0 +1,31 @@
+[package]
+name = "lanxun"
+version = "0.1.0"
+description = "Peer-to-peer messaging for your local network"
+authors = ["Lanxun contributors"]
+edition = "2021"
+rust-version = "1.94"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+base64 = "0.22"
+chrono = "0.4"
+if-addrs = "0.15"
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+rusqlite = { version = "0.40", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+socket2 = { version = "0.6", features = ["all"] }
+tauri = { version = "2", features = [] }
+tauri-plugin-clipboard-manager = "2"
+tauri-plugin-dialog = "2"
+tempfile = "3"
+uuid = { version = "1", features = ["serde", "v4"] }
+whoami = { version = "2", default-features = false, features = ["std"] }
+
+[profile.release]
+codegen-units = 1
+lto = true
+strip = true

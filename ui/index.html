@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>邻讯 · Lanxun</title>
+  <link rel="stylesheet" href="./style.css">
+  <script defer src="./app.js"></script>
+</head>
+<body>
+  <div id="desktop" class="desktop">
+    <header id="titlebar" class="titlebar">
+      <div class="title-brand">
+        <span class="brand-icon" data-icon="logo"></span>
+        <strong>邻讯</strong><span class="brand-divider"></span><span class="wordmark">Lanxun</span>
+      </div>
+      <div class="window-actions" aria-label="窗口控制">
+        <button type="button" id="minimize" title="最小化" aria-label="最小化" data-icon="minus"></button>
+        <button type="button" id="maximize" title="最大化" aria-label="最大化" data-icon="maximize"></button>
+        <button type="button" id="close" title="关闭" aria-label="关闭" data-icon="close"></button>
+      </div>
+    </header>
+
+    <div class="workspace" id="workspace">
+      <nav class="rail" aria-label="应用导航">
+        <button type="button" id="go-chats" class="rail-button current" title="聊天" aria-label="聊天" data-icon="chat"></button>
+        <div class="rail-bottom">
+          <button type="button" id="settings-open" class="rail-button" title="设置" aria-label="设置" data-icon="settings"></button>
+          <div class="rail-account" id="own-avatar" title="本机账号">·</div>
+        </div>
+      </nav>
+
+      <aside class="sidebar" aria-label="联系人">
+        <div class="sidebar-top">
+          <div class="sidebar-title">
+            <div><h1>聊天</h1><p id="sidebar-subtitle">局域网联系人</p></div>
+            <button type="button" id="add-peer" class="icon-button add-button" title="通过 IP 连接" aria-label="通过 IP 连接" data-icon="plus"></button>
+          </div>
+          <label class="search">
+            <span data-icon="search"></span>
+            <input type="search" id="contact-search" placeholder="搜索联系人" aria-label="搜索联系人" autocomplete="off">
+            <kbd id="search-shortcut" aria-hidden="true">Ctrl K</kbd>
+          </label>
+          <div class="filters" aria-label="联系人筛选">
+            <button type="button" class="filter active" id="show-all" aria-pressed="true">全部</button>
+            <button type="button" class="filter" id="show-online" aria-pressed="false">在线 <span id="online-filter-count">0</span></button>
+          </div>
+        </div>
+        <div id="contacts" class="contact-list"></div>
+        <div id="contact-empty" class="contact-empty">
+          <span class="small-device" data-icon="devices"></span>
+          <strong>暂无联系人</strong><span hidden></span>
+        </div>
+        <footer class="sidebar-footer">
+          <div class="self-icon" data-icon="monitor"></div>
+          <div class="self-text"><strong id="own-name">本机</strong><span id="own-address">正在读取网络…</span></div>
+          <button type="button" id="copy-address" class="icon-button" title="复制本机连接地址" aria-label="复制本机连接地址" data-icon="copy" disabled></button>
+        </footer>
+      </aside>
+
+      <main class="main">
+        <section id="welcome" class="pane">
+          <header class="pane-header">
+            <div class="header-icon" data-icon="network"></div>
+            <div class="header-text"><h2>附近设备</h2><p id="discovery-label"><i class="status-dot"></i> 自动发现已开启</p></div>
+            <button type="button" id="refresh" class="outline-button" title="重新搜索同网设备">
+              <span data-icon="refresh"></span><span>刷新设备</span>
+            </button>
+          </header>
+          <div class="welcome-body">
+            <div class="welcome-content">
+              <div class="radar" aria-hidden="true">
+                <span class="radar-halo"></span>
+                <span class="radar-grid"></span>
+                <span class="radar-ring ring-outer"></span><span class="radar-ring ring-middle"></span><span class="radar-ring ring-inner"></span>
+                <span class="radar-axis axis-horizontal"></span><span class="radar-axis axis-vertical"></span>
+                <span class="radar-cross cross-top"></span><span class="radar-cross cross-bottom"></span>
+                <span class="radar-node node-top"></span><span class="radar-node node-bottom"></span><span class="radar-node node-left"></span>
+                <span class="radar-capsule" data-icon="network"></span>
+              </div>
+              <div class="discovery-pill" id="radar-status-pill" hidden><i class="status-dot" id="radar-dot"></i><span>可通过 IP 连接</span></div>
+              <h2 id="welcome-title">在局域网中寻找设备</h2>
+              <p id="welcome-description">在同一局域网的另一台电脑上打开邻讯，<br class="wide-only"> 它就会自动出现在左侧的联系人列表里。</p>
+              <button type="button" id="manual-open" class="primary-button"><span data-icon="link"></span>通过 IP 连接</button>
+            </div>
+          </div>
+          <footer class="pane-footer">
+            <span data-icon="shield"></span><span>局域网直连 · 聊天记录仅保存在本机</span>
+          </footer>
+        </section>
+
+        <section id="chat" class="pane" hidden>
+          <header class="pane-header chat-header">
+            <button type="button" id="back" class="icon-button back-button" title="返回联系人" aria-label="返回联系人" data-icon="back"></button>
+            <div class="avatar" id="chat-avatar"></div>
+            <div class="header-text"><h2 id="chat-name"></h2><p id="chat-status"></p></div>
+            <button type="button" id="copy-chat" class="icon-button" title="复制整个对话" aria-label="复制整个对话" data-icon="copy"></button>
+            <button type="button" id="chat-info" class="icon-button" title="设备信息" aria-label="设备信息" data-icon="info"></button>
+          </header>
+          <div id="message-history" class="message-history" tabindex="0" aria-label="聊天记录">
+            <div id="older-wrap" class="older-wrap" hidden><button type="button" id="older" class="outline-button">加载更早消息</button></div>
+            <div id="chat-empty" class="chat-empty">
+              <div class="empty-chat-icon" data-icon="chat"></div><strong>开始聊天</strong><p>发送一条消息，或把文件拖到这里。</p>
+            </div>
+            <div id="messages" class="messages"></div>
+          </div>
+          <div class="composer">
+            <div id="attachment-queue" class="attachment-queue" hidden></div>
+            <div class="compose-row">
+              <button type="button" id="attach" class="icon-button" title="添加图片或文件" aria-label="添加图片或文件" data-icon="paperclip"></button>
+              <textarea id="draft" rows="1" placeholder="输入消息…" aria-label="输入消息"></textarea>
+              <div class="emoji-wrap">
+                <button type="button" id="emoji-toggle" class="icon-button" title="插入表情" aria-label="插入表情" aria-expanded="false" data-icon="smile"></button>
+                <div id="emoji-picker" class="emoji-picker" aria-label="常用表情" hidden></div>
+              </div>
+              <button type="button" id="send" class="send-button" title="发送" aria-label="发送" data-icon="send"></button>
+            </div>
+            <div class="composer-hint" id="compose-hint"><span>Enter 发送 · Shift + Enter 换行</span><span>支持拖拽文件</span></div>
+          </div>
+          <div id="drop-target" class="drop-target" hidden>
+            <div data-icon="upload"></div><strong>释放以添加附件</strong><span>确认后发送给当前联系人</span>
+          </div>
+        </section>
+      </main>
+    </div>
+    <div id="toast" class="toast" role="status" hidden></div>
+    <div class="resize-handle resize-n" data-resize="North"></div>
+    <div class="resize-handle resize-e" data-resize="East"></div>
+    <div class="resize-handle resize-s" data-resize="South"></div>
+    <div class="resize-handle resize-w" data-resize="West"></div>
+    <div class="resize-handle resize-ne" data-resize="NorthEast"></div>
+    <div class="resize-handle resize-se" data-resize="SouthEast"></div>
+    <div class="resize-handle resize-sw" data-resize="SouthWest"></div>
+    <div class="resize-handle resize-nw" data-resize="NorthWest"></div>
+  </div>
+
+  <dialog id="manual" class="dialog">
+    <div class="dialog-header"><div class="dialog-icon" data-icon="link"></div><button type="button" class="icon-button dismiss" aria-label="关闭" data-icon="close"></button></div>
+    <h2>通过 IP 连接</h2>
+    <p>在对方电脑打开邻讯，然后输入它显示的连接地址。</p>
+    <form id="connect-form">
+      <label for="peer-address">对方的连接地址</label>
+      <input type="text" id="peer-address" placeholder="如 192.168.1.42:42764" autocomplete="off" spellcheck="false" required>
+      <p class="form-error" id="connection-error" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <button type="button" class="outline-button dismiss">取消</button>
+        <button type="submit" id="connect" class="primary-button">连接设备</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="settings" class="dialog">
+    <div class="dialog-header"><div class="dialog-icon" data-icon="settings"></div><button type="button" class="icon-button dismiss" aria-label="关闭" data-icon="close"></button></div>
+    <h2>设置</h2>
+    <div class="setting"><div><strong>本机 ID</strong><p>来自当前系统用户名</p></div><span id="setting-name"></span></div>
+    <div class="setting"><div><strong>外观</strong><p>更改聊天界面的颜色</p></div>
+      <select id="theme" aria-label="外观"><option value="light">浅色</option><option value="dark">深色</option><option value="system">跟随系统</option></select>
+    </div>
+    <div class="setting address-setting"><strong>本机连接地址</strong><div id="setting-addresses"></div></div>
+    <p class="settings-note">消息和文件在设备间直接传输。请在可信的局域网中使用。</p>
+  </dialog>
+
+  <dialog id="peer-info" class="dialog">
+    <div class="dialog-header"><div class="dialog-icon" data-icon="monitor"></div><button type="button" class="icon-button dismiss" aria-label="关闭" data-icon="close"></button></div>
+    <h2 id="info-name">设备信息</h2>
+    <div class="setting"><strong>系统</strong><span id="info-platform"></span></div>
+    <div class="setting"><strong>连接状态</strong><span id="info-status"></span></div>
+    <div class="setting address-setting"><strong>连接地址</strong><div id="info-address"></div></div>
+  </dialog>
+
+  <dialog id="image-dialog" class="dialog image-dialog">
+    <div class="dialog-header"><strong id="image-title"></strong><button type="button" class="icon-button dismiss" aria-label="关闭图片" data-icon="close"></button></div>
+    <img id="image-full" alt="">
+    <div class="dialog-actions"><button type="button" id="image-save" class="primary-button"><span data-icon="download"></span>另存原图</button></div>
+  </dialog>
+
+  <div id="copy-menu" class="copy-menu" hidden>
+    <button type="button" id="copy-selection"><span data-icon="copy"></span>复制选中文字</button>
+    <button type="button" id="copy-message"><span data-icon="chat"></span>复制这条消息</button>
+    <button type="button" id="copy-all-menu"><span data-icon="list"></span>复制整个对话</button>
+  </div>
+</body>
+</html>
